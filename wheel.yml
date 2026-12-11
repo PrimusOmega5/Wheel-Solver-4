@@ -1,0 +1,2189 @@
+# Wheel Solver: this single file builds the whole Android app on GitHub.
+name: Build Wheel Solver APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Write project files
+        run: |
+          mkdir -p app/src/main/java/com/example/wheelsolver app/src/main/res/xml app/src/main/res/values app/src/main/assets
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "WheelSolver"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx3g
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.wheelsolver"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.wheelsolver"
+                  minSdk = 30
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("com.google.mlkit:text-recognition:16.0.1")
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Wheel Solver"
+                  android:theme="@android:style/Theme.Material.Light">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".SettingsActivity"
+                      android:exported="true" />
+
+                  <service
+                      android:name=".WheelService"
+                      android:exported="true"
+                      android:label="Wheel Solver"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:notificationTimeout="100"
+              android:canPerformGestures="true"
+              android:canTakeScreenshot="true"
+              android:settingsActivity="com.example.wheelsolver.SettingsActivity"
+              android:description="@string/service_desc" />
+          EOF
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="service_desc">Reads the letters on the screen of a word-wheel game, swipes the words they can spell, and presses the next-level button.</string>
+          </resources>
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/MainActivity.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val pad = (24 * resources.displayMetrics.density).toInt()
+                  val layout = LinearLayout(this)
+                  layout.orientation = LinearLayout.VERTICAL
+                  layout.setPadding(pad, pad, pad, pad)
+
+                  val info = TextView(this)
+                  info.textSize = 16f
+                  info.text = "Wheel Solver\n\n" +
+                      "1. Tap 'Accessibility settings', open Installed apps, choose Wheel Solver and turn it on.\n\n" +
+                      "2. If Android blocks it with a 'restricted setting' message, tap 'App info', open the three-dot menu, choose 'Allow restricted settings', then repeat step 1. That menu item only appears after you have been blocked once.\n\n" +
+                      "3. Open your letter-wheel game. A green START button sits on the left edge. Tap it to start solving. It turns red; tap it again to stop. A small status box next to it shows what the app is doing.\n\n" +
+                      "4. In Settings, set the speed and select the area where the next-level button appears so the app can press it for you. Long-press the button for a menu, including a Test item that reads the letters and swipes one word."
+                  layout.addView(info)
+
+                  val settings = Button(this)
+                  settings.text = "Settings"
+                  settings.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+                  layout.addView(settings)
+
+                  val appInfo = Button(this)
+                  appInfo.text = "App info"
+                  appInfo.setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                  }
+                  layout.addView(appInfo)
+
+                  val acc = Button(this)
+                  acc.text = "Accessibility settings"
+                  acc.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                  layout.addView(acc)
+
+                  val scroll = ScrollView(this)
+                  scroll.addView(layout)
+                  setContentView(scroll)
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/SettingsActivity.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.app.Activity
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.SharedPreferences
+          import android.graphics.Typeface
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.CheckBox
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class SettingsActivity : Activity() {
+              private lateinit var prefs: SharedPreferences
+              private lateinit var nextView: TextView
+              private lateinit var wheelView: TextView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  prefs = Prefs.get(this)
+                  val pad = (20 * resources.displayMetrics.density).toInt()
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(pad, pad, pad, pad)
+
+                  root.addView(heading("Speed"))
+                  root.addView(slider("Swipe speed", 1, 10, Prefs.SPEED, 5) { "$it of 10 (higher = faster)" })
+                  root.addView(slider("Pause between words", 0, 20, Prefs.PAUSE, 4) { String.format("%.1f s", it / 10f) })
+
+                  root.addView(heading("Words"))
+                  root.addView(slider("Shortest word to try", 2, 5, Prefs.MIN_LEN, 2) { "$it letters" })
+                  root.addView(toggle("After the common words, also try uncommon dictionary words", Prefs.RARE, true))
+                  root.addView(stepSlider("Tries per level before giving up", intArrayOf(10, 25, 50, 100, 150, 200, 300, 400, 600, 800, 1200, 2000), Prefs.TRIES, 300) { "$it words" })
+                  root.addView(slider("Looks for the wheel before giving up", 2, 20, Prefs.SCANS, 6) { "$it tries" })
+                  root.addView(note("The whole dictionary is used. Words are tried most common first, so basic words come early and uncommon ones follow. Two-letter words are only tried when they are common. When the tries run out and the level is still not complete, the app stops."))
+
+                  root.addView(heading("Next-level button"))
+                  root.addView(note("Pick the box on screen where the next-level button appears. When that box changes, the app presses its centre and keeps going."))
+                  nextView = TextView(this)
+                  nextView.textSize = 16f
+                  root.addView(nextView)
+                  val pickNext = Button(this)
+                  pickNext.text = "Select the next-level area"
+                  pickNext.setOnClickListener { pick("next") }
+                  root.addView(pickNext)
+                  val clearNext = Button(this)
+                  clearNext.text = "Clear next-level area"
+                  clearNext.setOnClickListener {
+                      Prefs.setRect(prefs, "next", null)
+                      showAreas()
+                  }
+                  root.addView(clearNext)
+                  root.addView(slider("Detection sensitivity", 1, 10, Prefs.SENS, 5) { "$it of 10 (higher = reacts to smaller changes)" })
+
+                  root.addView(heading("Letter wheel (optional)"))
+                  root.addView(slider("Letter detection sensitivity", 1, 10, Prefs.LSENS, 5) { "$it of 10 (higher = finds darker, more colourful tiles and fainter letters)" })
+                  root.addView(note("If a letter is missed, raise this. The app also steps up by itself when it cannot find the wheel, and it checks the spacing of the tiles to spot and recover one that was missed. The wheel is found automatically; if it is still misread, box it here."))
+                  wheelView = TextView(this)
+                  wheelView.textSize = 16f
+                  root.addView(wheelView)
+                  val pickWheel = Button(this)
+                  pickWheel.text = "Select the letter wheel area"
+                  pickWheel.setOnClickListener { pick("wheel") }
+                  root.addView(pickWheel)
+                  val clearWheel = Button(this)
+                  clearWheel.text = "Clear wheel area"
+                  clearWheel.setOnClickListener {
+                      Prefs.setRect(prefs, "wheel", null)
+                      showAreas()
+                  }
+                  root.addView(clearWheel)
+
+                  root.addView(heading("Troubleshooting"))
+                  root.addView(toggle("Pull up the navigation bar before reading the screen", Prefs.NAVBAR, Prefs.nudgeDefault(this)))
+                  root.addView(note("On by default for 3-button navigation. It helps in full-screen games where nothing seems to happen until you swipe up from the bottom. Leave it off with gesture navigation: the swipe would send you Home. To test the whole chain, long-press the START button and choose the Test item."))
+
+                  root.addView(heading("Activity log"))
+                  val log = (prefs.getString(Prefs.LOG, "") ?: "").split("\n").filter { it.isNotEmpty() }.reversed().take(60).joinToString("\n")
+                  val text = "ACTIVITY LOG (newest first)\n" + (if (log.isEmpty()) "(empty)" else log)
+                  val rep = TextView(this)
+                  rep.typeface = Typeface.MONOSPACE
+                  rep.textSize = 11f
+                  rep.setTextIsSelectable(true)
+                  rep.text = text
+                  root.addView(rep)
+                  val copy = Button(this)
+                  copy.text = "Copy log"
+                  copy.setOnClickListener {
+                      val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                      cm.setPrimaryClip(ClipData.newPlainText("log", text))
+                  }
+                  root.addView(copy)
+
+                  val scroll = ScrollView(this)
+                  scroll.addView(root)
+                  setContentView(scroll)
+                  showAreas()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  showAreas()
+              }
+
+              /** A slider over a list of values (for settings where the useful steps are uneven). */
+              private fun stepSlider(title: String, values: IntArray, key: String, def: Int, fmt: (Int) -> String): LinearLayout {
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  val label = TextView(this)
+                  label.textSize = 16f
+                  val bar = SeekBar(this)
+                  bar.max = values.size - 1
+                  val cur = prefs.getInt(key, def)
+                  var idx = 0
+                  for (i in values.indices) {
+                      if (Math.abs(values[i] - cur) < Math.abs(values[idx] - cur)) idx = i
+                  }
+                  bar.progress = idx
+                  label.text = title + ": " + fmt(values[idx])
+                  bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          label.text = title + ": " + fmt(values[p])
+                          prefs.edit().putInt(key, values[p]).apply()
+                      }
+
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  box.addView(label)
+                  box.addView(bar)
+                  return box
+              }
+
+              private fun showAreas() {
+                  nextView.text = "Next-level area: " + (if (Prefs.rect(prefs, "next") == null) "not set" else "set")
+                  wheelView.text = "Letter wheel area: " + (if (Prefs.rect(prefs, "wheel") == null) "automatic" else "set")
+              }
+
+              private fun pick(which: String) {
+                  val svc = WheelService.instance
+                  if (svc == null) {
+                      Toast.makeText(this, "Turn the accessibility service on first.", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  Toast.makeText(this, "Switch to your game now. The selector opens in 8 seconds.", Toast.LENGTH_LONG).show()
+                  svc.requestPick(which, 8000L)
+                  moveTaskToBack(true)
+              }
+
+              private fun heading(s: String): TextView {
+                  val t = TextView(this)
+                  t.text = s
+                  t.textSize = 20f
+                  t.setTypeface(null, Typeface.BOLD)
+                  t.setPadding(0, (16 * resources.displayMetrics.density).toInt(), 0, 0)
+                  return t
+              }
+
+              private fun note(s: String): TextView {
+                  val t = TextView(this)
+                  t.text = s
+                  t.textSize = 13f
+                  return t
+              }
+
+              private fun toggle(title: String, key: String, def: Boolean): CheckBox {
+                  val c = CheckBox(this)
+                  c.text = title
+                  c.textSize = 16f
+                  c.isChecked = prefs.getBoolean(key, def)
+                  c.setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply() }
+                  return c
+              }
+
+              private fun slider(title: String, min: Int, max: Int, key: String, def: Int, fmt: (Int) -> String): LinearLayout {
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  val label = TextView(this)
+                  label.textSize = 16f
+                  val bar = SeekBar(this)
+                  bar.max = max - min
+                  val cur = prefs.getInt(key, def).coerceIn(min, max)
+                  bar.progress = cur - min
+                  label.text = title + ": " + fmt(cur)
+                  bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          label.text = title + ": " + fmt(p + min)
+                          prefs.edit().putInt(key, p + min).apply()
+                      }
+
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  box.addView(label)
+                  box.addView(bar)
+                  return box
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/Prefs.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.content.Context
+          import android.content.SharedPreferences
+          import android.provider.Settings
+
+          object Prefs {
+              const val SPEED = "speed"
+              const val PAUSE = "pause"
+              const val MIN_LEN = "min_len"
+              const val RARE = "rare"
+              const val SENS = "sens"
+              const val LOG = "log"
+              const val NAVBAR = "navbar_nudge"
+              const val LSENS = "letter_sens"
+              const val TRIES = "tries"
+              const val SCANS = "scans"
+
+              fun get(c: Context): SharedPreferences = c.getSharedPreferences("wheel_prefs", Context.MODE_PRIVATE)
+
+              /** Pulling up the navigation bar is on by default when the phone uses the 3-button bar (not gesture navigation). */
+              fun nudgeDefault(c: Context): Boolean = Settings.Secure.getInt(c.contentResolver, "navigation_mode", 0) == 0
+
+              /** A screen area stored as fractions [left, top, right, bottom] of the display, or null when not set. */
+              fun rect(p: SharedPreferences, name: String): FloatArray? {
+                  if (!p.contains(name + "_l")) return null
+                  return floatArrayOf(
+                      p.getFloat(name + "_l", 0f), p.getFloat(name + "_t", 0f),
+                      p.getFloat(name + "_r", 0f), p.getFloat(name + "_b", 0f)
+                  )
+              }
+
+              fun setRect(p: SharedPreferences, name: String, r: FloatArray?) {
+                  val e = p.edit()
+                  if (r == null) {
+                      e.remove(name + "_l").remove(name + "_t").remove(name + "_r").remove(name + "_b")
+                  } else {
+                      e.putFloat(name + "_l", r[0]).putFloat(name + "_t", r[1]).putFloat(name + "_r", r[2]).putFloat(name + "_b", r[3])
+                  }
+                  e.apply()
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/Words.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import java.io.InputStream
+
+          /** One letter tile on the wheel: its letter and the centre of the tile in screen pixels. */
+          class Tile(val ch: Char, val x: Float, val y: Float)
+
+          object Words {
+              private fun fits(w: String, have: IntArray): Boolean {
+                  val need = IntArray(26)
+                  for (c in w) {
+                      if (c < 'A' || c > 'Z') return false
+                      val i = c - 'A'
+                      need[i]++
+                      if (need[i] > have[i]) return false
+                  }
+                  return true
+              }
+
+              /**
+               * Calls action(position, WORD) for each line of an asset file whose first word can be spelled with the tiles.
+               * The position is the line number, so in a frequency-ordered file a smaller position means a more common word.
+               */
+              private fun eachFit(
+                  opener: (String) -> InputStream?, name: String, have: IntArray, minLen: Int, maxLen: Int,
+                  action: (Int, String) -> Unit
+              ) {
+                  try {
+                      val input = opener(name) ?: return
+                      input.bufferedReader().useLines { lines ->
+                          var pos = 0
+                          for (l in lines) {
+                              val at = pos
+                              pos++
+                              val t = l.trim()
+                              if (t.length < minLen) continue
+                              val sp = t.indexOfFirst { it == ' ' || it == '\t' }
+                              val tok = if (sp > 0) t.substring(0, sp) else t
+                              if (tok.length < minLen || tok.length > maxLen) continue
+                              val w = tok.uppercase()
+                              if (fits(w, have)) action(at, w)
+                          }
+                      }
+                  } catch (e: Exception) {
+                  }
+              }
+
+              /**
+               * Every word the wheel's letters can spell (each tile used at most once), most common first.
+               * words_all.txt is the full dictionary; words.txt and freq.txt rank words by how common they are.
+               * Two-letter words are only included when they are common. rare = true appends the dictionary words that
+               * no frequency list ranks (shortest first).
+               */
+              fun generate(letters: String, minLen: Int, rare: Boolean, opener: (String) -> InputStream?): List<String> {
+                  val have = IntArray(26)
+                  for (c in letters) if (c in 'A'..'Z') have[c - 'A']++
+                  val maxLen = letters.length
+                  val rank = HashMap<String, Int>()
+                  val dict = HashSet<String>()
+                  eachFit(opener, "words_all.txt", have, minLen, maxLen) { _, w ->
+                      dict.add(w)
+                  }
+                  eachFit(opener, "words.txt", have, minLen, maxLen) { pos, w ->
+                      val old = rank[w]
+                      if (old == null || pos < old) {
+                          rank[w] = pos
+                      }
+                  }
+                  eachFit(opener, "freq.txt", have, minLen, maxLen) { pos, w ->
+                      val old = rank[w]
+                      if (old == null || pos < old) {
+                          rank[w] = pos
+                      }
+                  }
+                  // common words, in frequency order; when the dictionary is present, drop frequency-list junk (www, pdf ...)
+                  val haveDict = dict.isNotEmpty()
+                  val ranked = ArrayList<String>()
+                  for (w in rank.keys) {
+                      if (haveDict && !dict.contains(w)) continue
+                      ranked.add(w)
+                  }
+                  ranked.sortBy { rank[it] ?: Int.MAX_VALUE }
+                  val out = ArrayList<String>(ranked)
+                  if (rare) {
+                      val rest = ArrayList<String>()
+                      for (w in dict) {
+                          if (w.length >= 3 && !rank.containsKey(w)) rest.add(w)
+                      }
+                      rest.sortWith(compareBy<String>({ it.length }, { it }))
+                      out.addAll(rest)
+                  }
+                  return out
+              }
+
+              /** The tiles to touch, in order, for a word. Repeated letters use the nearest unused tile. */
+              fun pathFor(word: String, tiles: List<Tile>): List<Tile>? {
+                  val used = BooleanArray(tiles.size)
+                  val path = ArrayList<Tile>()
+                  for (ch in word) {
+                      var best = -1
+                      var bestD = Float.MAX_VALUE
+                      for (i in tiles.indices) {
+                          if (used[i] || tiles[i].ch != ch) continue
+                          var d = 0f
+                          if (path.isNotEmpty()) {
+                              val p = path[path.size - 1]
+                              d = (tiles[i].x - p.x) * (tiles[i].x - p.x) + (tiles[i].y - p.y) * (tiles[i].y - p.y)
+                          }
+                          if (d < bestD) {
+                              bestD = d
+                              best = i
+                          }
+                      }
+                      if (best < 0) return null
+                      used[best] = true
+                      path.add(tiles[best])
+                  }
+                  return path
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/WheelReader.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.graphics.Rect
+          import kotlin.math.abs
+          import kotlin.math.sqrt
+
+          /** Finds the letter wheel among the OCR results: single letters of equal size lying on one circle. */
+          object WheelReader {
+              private class Item(val ch: Char, val x: Float, val y: Float, val h: Float)
+
+              private fun fix(c: Char): Char = when (c) {
+                  '|', '1', '!', 'l' -> 'I'
+                  '0' -> 'O'
+                  else -> c.uppercaseChar()
+              }
+
+              /** centre x, centre y and radius of the circle through three points, or null if they lie in a line */
+              private fun circle(a: Item, b: Item, c: Item): FloatArray? {
+                  val d = 2f * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y))
+                  if (abs(d) < 1f) return null
+                  val a2 = a.x * a.x + a.y * a.y
+                  val b2 = b.x * b.x + b.y * b.y
+                  val c2 = c.x * c.x + c.y * c.y
+                  val ux = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d
+                  val uy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d
+                  val dx = a.x - ux
+                  val dy = a.y - uy
+                  return floatArrayOf(ux, uy, sqrt(dx * dx + dy * dy))
+              }
+
+              /**
+               * tokens: OCR text with its box in screen pixels.
+               * areaGiven: the OCR only looked at the wheel area the user selected; otherwise only the lower
+               * part of the screen is considered.
+               */
+              fun find(tokens: List<Pair<String, Rect>>, screenW: Int, screenH: Int, areaGiven: Boolean): List<Tile>? {
+                  val cand = ArrayList<Item>()
+                  for ((raw, box) in tokens) {
+                      val t = raw.filter { !it.isWhitespace() }
+                      if (t.length != 1 || box.height() <= 0) continue
+                      val ch = fix(t[0])
+                      if (ch < 'A' || ch > 'Z') continue
+                      val cy = box.exactCenterY()
+                      if (!areaGiven && cy < 0.55f * screenH) continue
+                      cand.add(Item(ch, box.exactCenterX(), cy, box.height().toFloat()))
+                  }
+                  if (cand.size < 3) return null
+                  val hs = cand.map { it.h }.sorted()
+                  val med = hs[hs.size / 2]
+                  val ok = cand.filter { it.h >= 0.7f * med && it.h <= 1.4f * med }
+                  if (ok.size < 3 || ok.size > 40) return null
+
+                  // the wheel is the biggest set of letters that lie on one circle (ignores stray letters)
+                  var best: List<Item> = emptyList()
+                  var bestY = -1f
+                  for (i in 0 until ok.size - 2) for (j in i + 1 until ok.size - 1) for (k in j + 1 until ok.size) {
+                      val c = circle(ok[i], ok[j], ok[k]) ?: continue
+                      val r = c[2]
+                      if (r < 0.06f * screenW || r > 0.5f * screenW) continue
+                      val tol = 0.12f * r + 6f
+                      val inl = ok.filter {
+                          val dx = it.x - c[0]
+                          val dy = it.y - c[1]
+                          abs(sqrt(dx * dx + dy * dy) - r) <= tol
+                      }
+                      if (inl.size > best.size || (inl.size == best.size && c[1] > bestY)) {
+                          best = inl
+                          bestY = c[1]
+                      }
+                  }
+                  if (best.size < 3 || best.size > 9) return null
+                  return best.map { Tile(it.ch, it.x, it.y) }
+              }
+
+              private fun circleOf(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): FloatArray? {
+                  val d = 2f * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+                  if (abs(d) < 1f) return null
+                  val a2 = ax * ax + ay * ay
+                  val b2 = bx * bx + by * by
+                  val c2 = cx * cx + cy * cy
+                  val ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+                  val uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+                  val dx = ax - ux
+                  val dy = ay - uy
+                  return floatArrayOf(ux, uy, sqrt(dx * dx + dy * dy))
+              }
+
+              /** Indices of the biggest set of points that lie on one circle (the wheel); ignores stray points. */
+              fun bestCircle(xs: FloatArray, ys: FloatArray, screenW: Int): List<Int> {
+                  val n = xs.size
+                  var best: List<Int> = emptyList()
+                  var bestY = -1f
+                  for (i in 0 until n - 2) for (j in i + 1 until n - 1) for (k in j + 1 until n) {
+                      val c = circleOf(xs[i], ys[i], xs[j], ys[j], xs[k], ys[k]) ?: continue
+                      val r = c[2]
+                      if (r < 0.06f * screenW || r > 0.5f * screenW) continue
+                      val tol = 0.12f * r + 6f
+                      val inl = ArrayList<Int>()
+                      for (m in 0 until n) {
+                          val dx = xs[m] - c[0]
+                          val dy = ys[m] - c[1]
+                          if (abs(sqrt(dx * dx + dy * dy) - r) <= tol) inl.add(m)
+                      }
+                      if (inl.size > best.size || (inl.size == best.size && c[1] > bestY)) {
+                          best = inl
+                          bestY = c[1]
+                      }
+                  }
+                  return best
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/TileFinder.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.Rect
+          import kotlin.math.abs
+          import kotlin.math.atan2
+          import kotlin.math.cos
+          import kotlin.math.sin
+          import kotlin.math.sqrt
+
+          /** One letter tile: where its glyph is (screen pixels) and the glyph's shape (true = ink). */
+          class Glyph(val cx: Float, val cy: Float, val w: Int, val h: Int, val mask: BooleanArray)
+
+          /** What the tile finder saw: the glyphs, the sensitivity level that worked and how many tiles it had to recover. */
+          class TileRead(val glyphs: List<Glyph>, val level: Int, val ringTiles: Int, val recovered: Int)
+
+          /**
+           * Finds the wheel's letter tiles: bright tile-sized blobs lying on one circle, all the same size and colour and
+           * evenly spaced. The sensitivity level (1-10) widens what counts as a tile (darker, more colourful, less filled).
+           * If the spacing shows a tile is missing, that spot is probed directly.
+           */
+          object TileFinder {
+              private const val STEP = 3
+
+              private class P(
+                  val lmin: Int, val smax: Int, val fill: Float, val wlo: Float, val whi: Float,
+                  val hlo: Float, val hhi: Float, val ink: Int, val ring: Float
+              )
+
+              private class Cand(
+                  val bw: Int, val bh: Int, val cx: Float, val cy: Float,
+                  val r: Int, val g: Int, val b: Int
+              )
+
+              private class Ring(val cx: Float, val cy: Float, val rad: Float, val idx: List<Int>, val missing: List<Float>)
+
+              private fun params(level: Int): P {
+                  val t = (level - 1) / 9f
+                  return P(
+                      (210 - 70 * t).toInt(), (70 + 110 * t).toInt(), 0.60f - 0.28f * t, 0.08f - 0.03f * t, 0.20f + 0.06f * t,
+                      0.55f - 0.15f * t, 1.5f + 0.4f * t, (230 - 110 * t).toInt(), 0.12f + 0.10f * t
+                  )
+              }
+
+              /** Labels connected regions of a boolean grid. Returns minX, minY, maxX, maxY, area for each (label = index + 1). */
+              private fun label(mask: BooleanArray, gw: Int, gh: Int, labels: IntArray): List<IntArray> {
+                  val out = ArrayList<IntArray>()
+                  val stack = IntArray(mask.size)
+                  for (start in mask.indices) {
+                      if (!mask[start] || labels[start] != 0) continue
+                      val id = out.size + 1
+                      var sp = 0
+                      stack[sp] = start
+                      sp++
+                      labels[start] = id
+                      var minX = gw
+                      var minY = gh
+                      var maxX = 0
+                      var maxY = 0
+                      var area = 0
+                      while (sp > 0) {
+                          sp--
+                          val cur = stack[sp]
+                          val x = cur % gw
+                          val y = cur / gw
+                          area++
+                          if (x < minX) minX = x
+                          if (x > maxX) maxX = x
+                          if (y < minY) minY = y
+                          if (y > maxY) maxY = y
+                          if (x > 0 && mask[cur - 1] && labels[cur - 1] == 0) {
+                              labels[cur - 1] = id
+                              stack[sp] = cur - 1
+                              sp++
+                          }
+                          if (x < gw - 1 && mask[cur + 1] && labels[cur + 1] == 0) {
+                              labels[cur + 1] = id
+                              stack[sp] = cur + 1
+                              sp++
+                          }
+                          if (y > 0 && mask[cur - gw] && labels[cur - gw] == 0) {
+                              labels[cur - gw] = id
+                              stack[sp] = cur - gw
+                              sp++
+                          }
+                          if (y < gh - 1 && mask[cur + gw] && labels[cur + gw] == 0) {
+                              labels[cur + gw] = id
+                              stack[sp] = cur + gw
+                              sp++
+                          }
+                      }
+                      out.add(intArrayOf(minX, minY, maxX, maxY, area))
+                  }
+                  return out
+              }
+
+              /** Bright, tile-sized, mostly solid blobs (region pixel coordinates). */
+              private fun candidates(px: IntArray, rw: Int, rh: Int, screenW: Int, p: P): List<Cand> {
+                  val gw = (rw + STEP - 1) / STEP
+                  val gh = (rh + STEP - 1) / STEP
+                  val mask = BooleanArray(gw * gh)
+                  for (gy in 0 until gh) for (gx in 0 until gw) {
+                      val c = px[minOf(gy * STEP, rh - 1) * rw + minOf(gx * STEP, rw - 1)]
+                      val r = Color.red(c)
+                      val g = Color.green(c)
+                      val b = Color.blue(c)
+                      val top = maxOf(r, maxOf(g, b))
+                      val low = minOf(r, minOf(g, b))
+                      mask[gy * gw + gx] = (299 * r + 587 * g + 114 * b) / 1000 >= p.lmin && top - low <= p.smax
+                  }
+                  val labels = IntArray(mask.size)
+                  val comps = label(mask, gw, gh, labels)
+                  val out = ArrayList<Cand>()
+                  for (ci in comps.indices) {
+                      val c = comps[ci]
+                      val bw = (c[2] - c[0] + 1) * STEP
+                      val bh = (c[3] - c[1] + 1) * STEP
+                      if (bw < p.wlo * screenW || bw > p.whi * screenW) continue
+                      if (bh < p.hlo * bw || bh > p.hhi * bw) continue
+                      val id = ci + 1
+                      // "span fill" ignores holes, so a big letter like O cannot make a tile look half empty
+                      var span = 0
+                      for (y in c[1]..c[3]) {
+                          var first = -1
+                          var last = -1
+                          for (x in c[0]..c[2]) {
+                              if (labels[y * gw + x] == id) {
+                                  if (first < 0) first = x
+                                  last = x
+                              }
+                          }
+                          if (first >= 0) span += last - first + 1
+                      }
+                      val boxCells = (c[2] - c[0] + 1) * (c[3] - c[1] + 1)
+                      if (span.toFloat() / boxCells < p.fill) continue
+                      // tile colour = median colour of the blob
+                      val rs = IntArray(c[4])
+                      val gs = IntArray(c[4])
+                      val bs = IntArray(c[4])
+                      var n = 0
+                      for (y in c[1]..c[3]) for (x in c[0]..c[2]) {
+                          if (labels[y * gw + x] == id) {
+                              val pc = px[minOf(y * STEP, rh - 1) * rw + minOf(x * STEP, rw - 1)]
+                              rs[n] = Color.red(pc)
+                              gs[n] = Color.green(pc)
+                              bs[n] = Color.blue(pc)
+                              n++
+                          }
+                      }
+                      rs.sort(0, n)
+                      gs.sort(0, n)
+                      bs.sort(0, n)
+                      out.add(
+                          Cand(
+                              bw, bh,
+                              (c[0] + c[2] + 1) * STEP / 2f, (c[1] + c[3] + 1) * STEP / 2f,
+                              rs[n / 2], gs[n / 2], bs[n / 2]
+                          )
+                      )
+                  }
+                  return out
+              }
+
+              private fun circleOf(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): FloatArray? {
+                  val d = 2f * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+                  if (abs(d) < 1f) return null
+                  val a2 = ax * ax + ay * ay
+                  val b2 = bx * bx + by * by
+                  val c2 = cx * cx + cy * cy
+                  val ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+                  val uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+                  val dx = ax - ux
+                  val dy = ay - uy
+                  return floatArrayOf(ux, uy, sqrt(dx * dx + dy * dy))
+              }
+
+              /**
+               * Checks that points on a circle are evenly spaced like a letter wheel. Returns the angles (degrees, 0 = top,
+               * clockwise) of tiles that should be there but were not found, or null when the spacing is not a wheel's.
+               */
+              private fun regular(cx: Float, cy: Float, xs: FloatArray, ys: FloatArray): List<Float>? {
+                  val n = xs.size
+                  val a = FloatArray(n)
+                  for (i in 0 until n) {
+                      var d = Math.toDegrees(atan2((xs[i] - cx).toDouble(), (-(ys[i] - cy)).toDouble()))
+                      if (d < 0) d += 360.0
+                      a[i] = d.toFloat()
+                  }
+                  a.sort()
+                  val gaps = FloatArray(n)
+                  var ming = 360f
+                  for (k in 0 until n) {
+                      var g = a[(k + 1) % n] - a[k]
+                      if (g <= 0f) g += 360f
+                      gaps[k] = g
+                      if (g < ming) ming = g
+                  }
+                  if (ming < 25f) return null
+                  val cnt = Math.round(360f / ming)
+                  if (cnt > 9 || cnt < n) return null
+                  val step = 360f / cnt
+                  val out = ArrayList<Float>()
+                  for (k in 0 until n) {
+                      val m = Math.round(gaps[k] / step)
+                      if (m < 1 || abs(gaps[k] - m * step) > 0.3f * step) return null
+                      for (j in 1 until m) out.add((a[k] + j * step) % 360f)
+                  }
+                  return out
+              }
+
+              /** The biggest set of same-size, same-colour blobs on one circle with wheel-like spacing. */
+              private fun findRing(c: List<Cand>, screenW: Int, offX: Int, p: P): Ring? {
+                  val n = c.size
+                  var best: Ring? = null
+                  var bestN = 0
+                  var bestDx = 0f
+                  var bestY = 0f
+                  for (i in 0 until n - 2) for (j in i + 1 until n - 1) for (k in j + 1 until n) {
+                      val ci = circleOf(c[i].cx, c[i].cy, c[j].cx, c[j].cy, c[k].cx, c[k].cy) ?: continue
+                      val rad = ci[2]
+                      if (rad < 0.06f * screenW || rad > 0.5f * screenW) continue
+                      val tol = p.ring * rad + 6f
+                      val near = ArrayList<Int>()
+                      for (m in 0 until n) {
+                          val dx = c[m].cx - ci[0]
+                          val dy = c[m].cy - ci[1]
+                          if (abs(sqrt(dx * dx + dy * dy) - rad) <= tol) near.add(m)
+                      }
+                      if (near.size < 3) continue
+                      val ws = near.map { c[it].bw }.sorted()
+                      val medW = ws[ws.size / 2]
+                      val sized = near.filter { c[it].bw >= 0.75f * medW && c[it].bw <= 1.25f * medW }
+                      if (sized.size < 3) continue
+                      val mr = sized.map { c[it].r }.sorted()[sized.size / 2]
+                      val mg = sized.map { c[it].g }.sorted()[sized.size / 2]
+                      val mb = sized.map { c[it].b }.sorted()[sized.size / 2]
+                      val inl = sized.filter { abs(c[it].r - mr) + abs(c[it].g - mg) + abs(c[it].b - mb) <= 90 }
+                      if (inl.size < 3) continue
+                      val xs = FloatArray(inl.size) { c[inl[it]].cx }
+                      val ys = FloatArray(inl.size) { c[inl[it]].cy }
+                      val miss = regular(ci[0], ci[1], xs, ys) ?: continue
+                      val dxm = abs(ci[0] + offX - screenW / 2f)
+                      val better = best == null || inl.size > bestN ||
+                          (inl.size == bestN && (dxm < bestDx - 1f || (abs(dxm - bestDx) <= 1f && ci[1] > bestY)))
+                      if (better) {
+                          best = Ring(ci[0], ci[1], rad, inl, miss)
+                          bestN = inl.size
+                          bestDx = dxm
+                          bestY = ci[1]
+                      }
+                  }
+                  return best
+              }
+
+              /**
+               * The letter on a tile centred at (cx, cy): the biggest dark shape fully enclosed in a generous window around it
+               * (shapes touching the window edge are background). Coordinates are relative to the pixel region.
+               */
+              private fun glyphAt(px: IntArray, rw: Int, rh: Int, cx: Float, cy: Float, bw: Int, bh: Int, tr: Int, tg: Int, tb: Int, inkT: Int): Glyph? {
+                  val sref = maxOf(bw, bh)
+                  val half = (0.9f * sref).toInt()
+                  val l = maxOf(cx.toInt() - half, 0)
+                  val r = minOf(cx.toInt() + half, rw)
+                  val t = maxOf(cy.toInt() - half, 0)
+                  val b = minOf(cy.toInt() + half, rh)
+                  val w = r - l
+                  val h = b - t
+                  if (w < 20 || h < 20) return null
+                  val ink = BooleanArray(w * h)
+                  for (y in 0 until h) for (x in 0 until w) {
+                      val p = px[(t + y) * rw + (l + x)]
+                      ink[y * w + x] = abs(Color.red(p) - tr) + abs(Color.green(p) - tg) + abs(Color.blue(p) - tb) > inkT
+                  }
+                  val labels = IntArray(ink.size)
+                  val comps = label(ink, w, h, labels)
+                  var bi = -1
+                  for (i in comps.indices) {
+                      val c = comps[i]
+                      if (c[0] == 0 || c[1] == 0 || c[2] == w - 1 || c[3] == h - 1) continue
+                      val gw = c[2] - c[0] + 1
+                      val gh = c[3] - c[1] + 1
+                      if (c[4] < 40 || gh > 0.9f * sref || gw > 0.9f * sref || gh < 0.2f * sref) continue
+                      if (bi < 0 || c[4] > comps[bi][4]) bi = i
+                  }
+                  if (bi < 0) return null
+                  val c = comps[bi]
+                  val gw = c[2] - c[0] + 1
+                  val gh = c[3] - c[1] + 1
+                  val mask = BooleanArray(gw * gh)
+                  for (y in 0 until gh) for (x in 0 until gw) {
+                      mask[y * gw + x] = labels[(c[1] + y) * w + (c[0] + x)] == bi + 1
+                  }
+                  return Glyph(l + c[0] + gw / 2f, t + c[1] + gh / 2f, gw, gh, mask)
+              }
+
+              /**
+               * The wheel's tiles as glyphs, or null when no wheel is found at any sensitivity.
+               * area: the wheel box the user selected, or null to search the lower half of the screen.
+               * start: the sensitivity (1-10) to try first; it then steps up to 10 and finally down to 1.
+               */
+              fun find(bmp: Bitmap, area: Rect?, start: Int): TileRead? {
+                  val w = bmp.width
+                  val h = bmp.height
+                  val rx = if (area != null) area.left.coerceIn(0, w - 1) else 0
+                  val ry = if (area != null) area.top.coerceIn(0, h - 1) else (0.5f * h).toInt()
+                  val rr = if (area != null) area.right.coerceIn(rx + 1, w) else w
+                  val rb = if (area != null) area.bottom.coerceIn(ry + 1, h) else h
+                  val rw = rr - rx
+                  val rh = rb - ry
+                  if (rw < 50 || rh < 50) return null
+                  val px = IntArray(rw * rh)
+                  bmp.getPixels(px, 0, rw, rx, ry, rw, rh)
+
+                  val s0 = start.coerceIn(1, 10)
+                  val order = ArrayList<Int>()
+                  order.add(s0)
+                  for (l in s0 + 1..10) order.add(l)
+                  for (l in s0 - 1 downTo 1) order.add(l)
+
+                  var best: TileRead? = null
+                  for (level in order) {
+                      val p = params(level)
+                      val cands = candidates(px, rw, rh, w, p)
+                      if (cands.size < 3 || cands.size > 40) continue
+                      val ring = findRing(cands, w, rx, p) ?: continue
+
+                      val found = ArrayList<Glyph>()
+                      for (i in ring.idx) {
+                          val c = cands[i]
+                          val g = glyphAt(px, rw, rh, c.cx, c.cy, c.bw, c.bh, c.r, c.g, c.b, p.ink)
+                          if (g != null) found.add(g)
+                      }
+                      // a typical tile of this wheel, used to look for tiles the spacing says are missing
+                      val bws = ring.idx.map { cands[it].bw }.sorted()
+                      val bhs = ring.idx.map { cands[it].bh }.sorted()
+                      val medW = bws[bws.size / 2]
+                      val medH = bhs[bhs.size / 2]
+                      val tr = ring.idx.map { cands[it].r }.sorted()[ring.idx.size / 2]
+                      val tg = ring.idx.map { cands[it].g }.sorted()[ring.idx.size / 2]
+                      val tb = ring.idx.map { cands[it].b }.sorted()[ring.idx.size / 2]
+                      var recovered = 0
+                      for (deg in ring.missing) {
+                          val rad = Math.toRadians(deg.toDouble())
+                          val ex = ring.cx + ring.rad * sin(rad).toFloat()
+                          val ey = ring.cy - ring.rad * cos(rad).toFloat()
+                          val g = glyphAt(px, rw, rh, ex, ey, medW, medH, tr, tg, tb, p.ink)
+                          if (g != null) {
+                              found.add(g)
+                              recovered++
+                          }
+                      }
+                      if (found.size < 3) continue
+                      val shifted = ArrayList<Glyph>()
+                      for (g in found) shifted.add(Glyph(rx + g.cx, ry + g.cy, g.w, g.h, g.mask))
+                      val res = TileRead(shifted, level, ring.idx.size, recovered)
+                      if (recovered == ring.missing.size && found.size == ring.idx.size + ring.missing.size) return res
+                      val cur = best
+                      if (cur == null || shifted.size > cur.glyphs.size) best = res
+                  }
+                  return best
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/Templates.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Typeface
+          import kotlin.math.abs
+
+          /** Letter shapes drawn with the phone's own bold font, used to cross-check (or replace) OCR for single glyphs. */
+          object Templates {
+              private const val N = 32
+              private var cache: Array<FloatArray>? = null
+              private val ar = FloatArray(26)
+
+              /** Scales a glyph to fit a 32x32 box (keeping its proportions) and centres it. */
+              private fun norm(mask: BooleanArray, w: Int, h: Int): FloatArray {
+                  val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  val px = IntArray(w * h) { if (mask[it]) Color.WHITE else Color.BLACK }
+                  src.setPixels(px, 0, w, 0, 0, w, h)
+                  val s = N.toFloat() / maxOf(w, h)
+                  val nw = maxOf(1, Math.round(w * s))
+                  val nh = maxOf(1, Math.round(h * s))
+                  val sc = Bitmap.createScaledBitmap(src, nw, nh, true)
+                  val sp = IntArray(nw * nh)
+                  sc.getPixels(sp, 0, nw, 0, 0, nw, nh)
+                  val out = FloatArray(N * N)
+                  val ox = (N - nw) / 2
+                  val oy = (N - nh) / 2
+                  for (y in 0 until nh) for (x in 0 until nw) {
+                      out[(oy + y) * N + ox + x] = Color.red(sp[y * nw + x]) / 255f
+                  }
+                  src.recycle()
+                  if (sc !== src) sc.recycle()
+                  return out
+              }
+
+              private fun build(): Array<FloatArray> {
+                  val out = Array(26) { FloatArray(N * N) }
+                  val size = 220
+                  for (i in 0 until 26) {
+                      val p = Paint()
+                      p.isAntiAlias = true
+                      p.typeface = Typeface.DEFAULT_BOLD
+                      p.textSize = 120f
+                      p.color = Color.WHITE
+                      val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                      bmp.eraseColor(Color.BLACK)
+                      Canvas(bmp).drawText(('A' + i).toString(), 30f, 150f, p)
+                      val px = IntArray(size * size)
+                      bmp.getPixels(px, 0, size, 0, 0, size, size)
+                      bmp.recycle()
+                      var minX = size
+                      var minY = size
+                      var maxX = -1
+                      var maxY = -1
+                      for (k in px.indices) {
+                          if (Color.red(px[k]) > 128) {
+                              val x = k % size
+                              val y = k / size
+                              if (x < minX) minX = x
+                              if (x > maxX) maxX = x
+                              if (y < minY) minY = y
+                              if (y > maxY) maxY = y
+                          }
+                      }
+                      if (maxX < 0) continue
+                      val gw = maxX - minX + 1
+                      val gh = maxY - minY + 1
+                      val m = BooleanArray(gw * gh)
+                      for (y in 0 until gh) for (x in 0 until gw) {
+                          m[y * gw + x] = Color.red(px[(minY + y) * size + minX + x]) > 128
+                      }
+                      out[i] = norm(m, gw, gh)
+                      ar[i] = gw.toFloat() / gh
+                  }
+                  return out
+              }
+
+              private fun templates(): Array<FloatArray> {
+                  val c = cache
+                  if (c != null) return c
+                  val b = build()
+                  cache = b
+                  return b
+              }
+
+              /** The k most similar letters for a glyph, best first, as a string such as "NHB". */
+              fun top(mask: BooleanArray, w: Int, h: Int, k: Int): String {
+                  val t = templates()
+                  val g = norm(mask, w, h)
+                  val aspect = w.toFloat() / h
+                  val scored = ArrayList<Pair<Float, Char>>()
+                  for (i in 0 until 26) {
+                      var mn = 0f
+                      var mx = 0f
+                      val tt = t[i]
+                      for (j in g.indices) {
+                          mn += minOf(g[j], tt[j])
+                          mx += maxOf(g[j], tt[j])
+                      }
+                      scored.add(Pair(mn / (mx + 1e-9f) - 0.15f * abs(aspect - ar[i]), 'A' + i))
+                  }
+                  scored.sortByDescending { it.first }
+                  val sb = StringBuilder()
+                  for (i in 0 until k) sb.append(scored[i].second)
+                  return sb.toString()
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/AreaView.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.view.MotionEvent
+          import android.view.View
+          import kotlin.math.max
+          import kotlin.math.min
+
+          /** Full-screen overlay: drag a box, then tap SAVE (or CANCEL). Reports the box as fractions of the screen. */
+          class AreaView(ctx: Context, private val title: String, private val onDone: (FloatArray?) -> Unit) : View(ctx) {
+              private val dim = Paint()
+              private val fill = Paint()
+              private val edge = Paint()
+              private val bar = Paint()
+              private val txt = Paint()
+              private val small = Paint()
+              private var sx = 0f
+              private var sy = 0f
+              private var ex = 0f
+              private var ey = 0f
+              private var has = false
+              private val barH = 72f * ctx.resources.displayMetrics.density
+
+              init {
+                  dim.color = 0x66000000.toInt()
+                  fill.color = 0x5522FF88.toInt()
+                  edge.color = Color.WHITE
+                  edge.style = Paint.Style.STROKE
+                  edge.strokeWidth = 6f
+                  bar.color = 0xFF222222.toInt()
+                  txt.color = Color.WHITE
+                  txt.isAntiAlias = true
+                  txt.textSize = barH * 0.4f
+                  small.color = Color.WHITE
+                  small.isAntiAlias = true
+                  small.textSize = barH * 0.3f
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  c.drawRect(0f, 0f, w, h, dim)
+                  if (has) {
+                      val l = min(sx, ex)
+                      val t = min(sy, ey)
+                      val r = max(sx, ex)
+                      val b = max(sy, ey)
+                      c.drawRect(l, t, r, b, fill)
+                      c.drawRect(l, t, r, b, edge)
+                  }
+                  c.drawRect(0f, 0f, w, barH, bar)
+                  c.drawText("CANCEL", barH * 0.3f, barH * 0.65f, txt)
+                  c.drawText("SAVE", w - barH * 0.3f - txt.measureText("SAVE"), barH * 0.65f, txt)
+                  c.drawText(title, barH * 0.3f, barH + small.textSize * 1.8f, small)
+                  c.drawText("Drag to draw the box, then tap SAVE.", barH * 0.3f, barH + small.textSize * 3.4f, small)
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  when (e.action) {
+                      MotionEvent.ACTION_DOWN -> {
+                          if (e.y < barH) {
+                              if (e.x < width / 2f) {
+                                  onDone(null)
+                              } else if (has) {
+                                  val l = min(sx, ex) / width
+                                  val t = min(sy, ey) / height
+                                  val r = max(sx, ex) / width
+                                  val b = max(sy, ey) / height
+                                  onDone(floatArrayOf(l.coerceIn(0f, 1f), t.coerceIn(0f, 1f), r.coerceIn(0f, 1f), b.coerceIn(0f, 1f)))
+                              }
+                              return true
+                          }
+                          sx = e.x
+                          sy = e.y
+                          ex = e.x
+                          ey = e.y
+                          has = false
+                          invalidate()
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          ex = e.x
+                          ey = e.y
+                          has = true
+                          invalidate()
+                      }
+                      MotionEvent.ACTION_UP -> {
+                          ex = e.x
+                          ey = e.y
+                          has = Math.abs(ex - sx) > 20f && Math.abs(ey - sy) > 20f
+                          invalidate()
+                      }
+                  }
+                  return true
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/wheelsolver/WheelService.kt <<'EOF'
+          package com.example.wheelsolver
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.AccessibilityService.GestureResultCallback
+          import android.accessibilityservice.AccessibilityService.ScreenshotResult
+          import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
+          import android.accessibilityservice.GestureDescription
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Path
+          import android.graphics.PixelFormat
+          import android.graphics.Rect
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Display
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import com.google.mlkit.vision.common.InputImage
+          import com.google.mlkit.vision.text.TextRecognition
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+          import kotlin.math.abs
+
+          private val GREEN = 0xDD2E7D32.toInt()
+          private val RED = 0xDDC62828.toInt()
+          private val OVERLAY = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+
+          class WheelService : AccessibilityService() {
+              companion object {
+                  var instance: WheelService? = null
+              }
+
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var wm: WindowManager
+              private lateinit var prefs: SharedPreferences
+              private var button: TextView? = null
+              private var buttonLp: WindowManager.LayoutParams? = null
+              private var statusView: TextView? = null
+              private var statusLp: WindowManager.LayoutParams? = null
+              private var menuView: View? = null
+              private var pickerView: View? = null
+
+              private var running = false
+              private var testMode = false
+              private var runId = 0
+              private var swipeSeq = 0
+              private var lastShotAt = 0L
+              private val logLines = ArrayList<String>()
+              private val timeFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+              private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+              private val watchdog = Runnable { stopRun("No progress for 30 s - stopped") }
+              private val hideStatus = Runnable { statusView?.visibility = View.GONE }
+
+              // state of the level being solved
+              private var levelKey = ""
+              private var tiles: List<Tile> = emptyList()
+              private var words: List<String> = emptyList()
+              private var wordIdx = 0
+              private var tryLimit = 0
+              private var baseline: IntArray? = null
+              private var noWheel = 0
+              private var presses = 0
+
+              override fun onServiceConnected() {
+                  instance = this
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  prefs = Prefs.get(this)
+                  val old = prefs.getString(Prefs.LOG, "") ?: ""
+                  if (old.isNotEmpty()) logLines.addAll(old.split("\n"))
+                  addButton()
+                  addStatus()
+                  logEvent("service connected")
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+              override fun onInterrupt() {}
+
+              override fun onDestroy() {
+                  instance = null
+                  try {
+                      button?.let { wm.removeView(it) }
+                      statusView?.let { wm.removeView(it) }
+                      menuView?.let { wm.removeView(it) }
+                      pickerView?.let { wm.removeView(it) }
+                  } catch (e: Exception) {
+                  }
+                  super.onDestroy()
+              }
+
+              // ---------- small helpers ----------
+
+              private fun logEvent(msg: String) {
+                  if (!::prefs.isInitialized) return
+                  logLines.add(timeFmt.format(java.util.Date()) + " " + msg)
+                  while (logLines.size > 100) logLines.removeAt(0)
+                  prefs.edit().putString(Prefs.LOG, logLines.joinToString("\n")).apply()
+              }
+
+              /** Small black box next to the button, so you can see what the app is doing. */
+              private fun addStatus() {
+                  val d = resources.displayMetrics.density
+                  val tv = TextView(this)
+                  tv.setTextColor(Color.WHITE)
+                  tv.textSize = 12f
+                  tv.setBackgroundColor(0xCC000000.toInt())
+                  tv.setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt())
+                  tv.maxWidth = (resources.displayMetrics.widthPixels * 0.6f).toInt()
+                  tv.visibility = View.GONE
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  wm.addView(tv, lp)
+                  statusView = tv
+                  statusLp = lp
+              }
+
+              private fun showStatus(msg: String) {
+                  val tv = statusView ?: return
+                  val lp = statusLp ?: return
+                  val bl = buttonLp
+                  val d = resources.displayMetrics.density
+                  tv.text = msg
+                  lp.x = (if (bl != null) bl.x else 0) + (72 * d).toInt()
+                  lp.y = if (bl != null) bl.y else 0
+                  try {
+                      wm.updateViewLayout(tv, lp)
+                  } catch (e: Exception) {
+                  }
+                  tv.visibility = View.VISIBLE
+                  handler.removeCallbacks(hideStatus)
+                  handler.postDelayed(hideStatus, 8000)
+              }
+
+              /** Write a step to the log and show it in the status box. */
+              private fun note(msg: String) {
+                  logEvent(msg)
+                  showStatus(msg)
+              }
+
+              private fun toast(msg: String) {
+                  Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                  showStatus(msg)
+              }
+
+              private fun active(id: Int): Boolean = running && id == runId
+
+              private fun armWatchdog() {
+                  handler.removeCallbacks(watchdog)
+                  handler.postDelayed(watchdog, 30000)
+              }
+
+              private fun setButton(on: Boolean) {
+                  button?.text = if (on) "STOP" else "START"
+                  button?.setBackgroundColor(if (on) RED else GREEN)
+              }
+
+              private fun pauseMs(): Long = prefs.getInt(Prefs.PAUSE, 4).coerceIn(0, 20) * 100L
+
+              private fun threshold(): Float = 70f - 6f * prefs.getInt(Prefs.SENS, 5).coerceIn(1, 10)
+
+              private fun dumpTokens(toks: List<Pair<String, Rect>>): String {
+                  return toks.take(30).joinToString(" | ") { it.first + "@" + it.second.centerX() + "," + it.second.centerY() + " h" + it.second.height() }
+              }
+
+              // ---------- the one overlay button: tap = start/stop, drag = move, long-press = menu ----------
+
+              private fun addButton() {
+                  val d = resources.displayMetrics.density
+                  val btn = TextView(this)
+                  btn.text = "START"
+                  btn.setTextColor(Color.WHITE)
+                  btn.textSize = 12f
+                  btn.gravity = Gravity.CENTER
+                  btn.setBackgroundColor(GREEN)
+                  val lp = WindowManager.LayoutParams(
+                      (68 * d).toInt(),
+                      (46 * d).toInt(),
+                      OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  lp.x = 0
+                  lp.y = (resources.displayMetrics.heightPixels * 0.40f).toInt()
+
+                  var sx = 0f
+                  var sy = 0f
+                  var ox = 0
+                  var oy = 0
+                  var moved = false
+                  var longDone = false
+                  val longPress = Runnable {
+                      longDone = true
+                      showMenu()
+                  }
+                  btn.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              sx = e.rawX
+                              sy = e.rawY
+                              ox = lp.x
+                              oy = lp.y
+                              moved = false
+                              longDone = false
+                              handler.postDelayed(longPress, 700)
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = e.rawX - sx
+                              val dy = e.rawY - sy
+                              if (abs(dx) > 10 * d || abs(dy) > 10 * d) moved = true
+                              if (moved) {
+                                  handler.removeCallbacks(longPress)
+                                  lp.x = ox + dx.toInt()
+                                  lp.y = oy + dy.toInt()
+                                  wm.updateViewLayout(btn, lp)
+                              }
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              handler.removeCallbacks(longPress)
+                              if (e.action == MotionEvent.ACTION_UP && !moved && !longDone) toggle()
+                          }
+                      }
+                      true
+                  }
+                  wm.addView(btn, lp)
+                  button = btn
+                  buttonLp = lp
+              }
+
+              private fun toggle() {
+                  hideMenu()
+                  if (running) stopRun("Stopped") else startRun(false)
+              }
+
+              // ---------- long-press menu and the area picker ----------
+
+              private fun showMenu() {
+                  hideMenu()
+                  val d = resources.displayMetrics.density
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.setBackgroundColor(0xEE222222.toInt())
+                  val items = arrayOf(
+                      "Test: read letters, swipe one word",
+                      "Set next-level area",
+                      "Set letter wheel area (optional)",
+                      "Settings",
+                      "Close"
+                  )
+                  for (label in items) {
+                      val t = TextView(this)
+                      t.text = label
+                      t.setTextColor(Color.WHITE)
+                      t.textSize = 16f
+                      t.setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
+                      t.setOnClickListener {
+                          hideMenu()
+                          onMenu(label)
+                      }
+                      box.addView(t)
+                  }
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                          WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  val bl = buttonLp
+                  lp.x = (if (bl != null) bl.x else 0) + (72 * d).toInt()
+                  lp.y = if (bl != null) bl.y else 0
+                  box.setOnTouchListener { _, e ->
+                      if (e.action == MotionEvent.ACTION_OUTSIDE) hideMenu()
+                      false
+                  }
+                  wm.addView(box, lp)
+                  menuView = box
+              }
+
+              private fun hideMenu() {
+                  val v = menuView ?: return
+                  menuView = null
+                  try {
+                      wm.removeView(v)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun onMenu(label: String) {
+                  if (label.startsWith("Test")) {
+                      if (!running) startRun(true)
+                  } else if (label.startsWith("Set next")) {
+                      showPicker("next")
+                  } else if (label.startsWith("Set letter")) {
+                      showPicker("wheel")
+                  } else if (label == "Settings") {
+                      openSettings()
+                  }
+              }
+
+              private fun openSettings() {
+                  try {
+                      val i = Intent(this, SettingsActivity::class.java)
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      startActivity(i)
+                  } catch (ex: Exception) {
+                      toast("Open the Wheel Solver app and tap Settings")
+                  }
+              }
+
+              /** Called from the Settings screen: opens the picker after a delay so you can switch to the game first. */
+              fun requestPick(which: String, delayMs: Long) {
+                  handler.postDelayed({ showPicker(which) }, delayMs)
+              }
+
+              private fun showPicker(which: String) {
+                  if (running) stopRun("Stopped")
+                  hidePicker()
+                  val b = wm.maximumWindowMetrics.bounds
+                  val title = if (which == "next") "Box the area where the NEXT LEVEL button appears" else "Box the area around the letter wheel"
+                  val v = AreaView(this, title) { rect ->
+                      hidePicker()
+                      if (rect != null) {
+                          Prefs.setRect(prefs, which, rect)
+                          logEvent("saved $which area")
+                          toast("Area saved")
+                      }
+                  }
+                  val lp = WindowManager.LayoutParams(
+                      b.width(),
+                      b.height(),
+                      OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  lp.x = 0
+                  lp.y = 0
+                  wm.addView(v, lp)
+                  pickerView = v
+              }
+
+              private fun hidePicker() {
+                  val v = pickerView ?: return
+                  pickerView = null
+                  try {
+                      wm.removeView(v)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              // ---------- run control ----------
+
+              private fun startRun(test: Boolean) {
+                  running = true
+                  testMode = test
+                  val id = ++runId
+                  levelKey = ""
+                  words = emptyList()
+                  wordIdx = 0
+                  tryLimit = 0
+                  baseline = null
+                  noWheel = 0
+                  presses = 0
+                  setButton(true)
+                  note(if (test) "Test: reading the screen..." else "Started: reading the screen...")
+                  armWatchdog()
+                  scan(id)
+              }
+
+              private fun stopRun(msg: String?) {
+                  handler.removeCallbacksAndMessages(null)
+                  running = false
+                  testMode = false
+                  runId++
+                  swipeSeq++
+                  setButton(false)
+                  if (msg != null) {
+                      logEvent(msg)
+                      toast(msg)
+                  }
+              }
+
+              // ---------- navigation bar and screenshots ----------
+
+              /** Swipe up from the bottom-left edge, which makes a hidden 3-button navigation bar appear. */
+              private fun nudgeNavBar(id: Int, then: () -> Unit) {
+                  var fired = false
+                  val go = Runnable {
+                      if (!fired) {
+                          fired = true
+                          if (active(id)) then()
+                      }
+                  }
+                  val b = wm.maximumWindowMetrics.bounds
+                  val x = b.width() * 0.08f
+                  val p = Path()
+                  p.moveTo(x, b.height() - 2f)
+                  p.lineTo(x, b.height() * 0.88f)
+                  val g = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(p, 0L, 200L))
+                      .build()
+                  val cb = object : GestureResultCallback() {
+                      override fun onCompleted(gestureDescription: GestureDescription?) {
+                          handler.postDelayed(go, 700)
+                      }
+
+                      override fun onCancelled(gestureDescription: GestureDescription?) {
+                          logEvent("navigation bar swipe was cancelled")
+                          handler.postDelayed(go, 700)
+                      }
+                  }
+                  handler.postDelayed(go, 2500)
+                  if (!dispatchGesture(g, cb, null)) {
+                      logEvent("could not start the navigation bar swipe")
+                      handler.post(go)
+                  }
+              }
+
+              /** Takes a screenshot (at least 0.4 s after the previous one) and passes it on; null if it failed. */
+              private fun shot(id: Int, cb: (Bitmap?) -> Unit) {
+                  val wait = maxOf(0L, 420L - (System.currentTimeMillis() - lastShotAt))
+                  handler.postDelayed({
+                      if (active(id)) doShot(id, cb)
+                  }, wait)
+              }
+
+              private fun doShot(id: Int, cb: (Bitmap?) -> Unit) {
+                  lastShotAt = System.currentTimeMillis()
+                  try {
+                      takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                          override fun onSuccess(screenshot: ScreenshotResult) {
+                              val bmp: Bitmap? = try {
+                                  Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                      ?.copy(Bitmap.Config.ARGB_8888, false)
+                              } catch (ex: Exception) {
+                                  null
+                              }
+                              try {
+                                  screenshot.hardwareBuffer.close()
+                              } catch (ex: Exception) {
+                              }
+                              if (!active(id)) {
+                                  bmp?.recycle()
+                                  return
+                              }
+                              cb(bmp)
+                          }
+
+                          override fun onFailure(errorCode: Int) {
+                              if (!active(id)) return
+                              logEvent("screenshot failed, code $errorCode")
+                              cb(null)
+                          }
+                      })
+                  } catch (ex: Exception) {
+                      logEvent("screenshot error: " + ex.message)
+                      cb(null)
+                  }
+              }
+
+              // ---------- level start: read the wheel and build the word list ----------
+
+              private fun scan(id: Int) {
+                  if (prefs.getBoolean(Prefs.NAVBAR, Prefs.nudgeDefault(this))) {
+                      logEvent("pulling up the navigation bar")
+                      nudgeNavBar(id) { takeScan(id) }
+                  } else {
+                      takeScan(id)
+                  }
+              }
+
+              private fun takeScan(id: Int) {
+                  shot(id) { bmp ->
+                      if (bmp == null) stopRun("Screenshot failed - see the log in Settings") else readWheel(bmp, id)
+                  }
+              }
+
+              private fun readWheel(bmp: Bitmap, id: Int) {
+                  val wr = Prefs.rect(prefs, "wheel")
+                  var areaPx: Rect? = null
+                  if (wr != null) {
+                      val l = (wr[0] * bmp.width).toInt().coerceIn(0, bmp.width - 2)
+                      val t = (wr[1] * bmp.height).toInt().coerceIn(0, bmp.height - 2)
+                      val r = (wr[2] * bmp.width).toInt().coerceIn(l + 1, bmp.width)
+                      val b = (wr[3] * bmp.height).toInt().coerceIn(t + 1, bmp.height)
+                      areaPx = Rect(l, t, r, b)
+                  }
+                  val area = areaPx
+                  // 1) find the letter tiles by colour and read each letter on its own
+                  val sens = prefs.getInt(Prefs.LSENS, 5)
+                  val tr: TileRead? = try {
+                      TileFinder.find(bmp, area, sens)
+                  } catch (ex: Exception) {
+                      logEvent("tile finder error: $ex")
+                      null
+                  }
+                  if (tr != null) {
+                      logEvent("tile finder: level " + tr.level + " (started at " + sens + "), " + tr.ringTiles + " tiles on the ring, " + tr.recovered + " recovered from gaps")
+                      showStatus("Reading " + tr.glyphs.size + " tiles...")
+                      recognizeGlyphs(bmp, tr.glyphs, id)
+                      return
+                  }
+                  // 2) otherwise read the whole screen (or the wheel box) as text
+                  logEvent("no ring of tiles found, reading the screen as text")
+                  readWheelByOcr(bmp, area, id)
+              }
+
+              private fun readWheelByOcr(bmp: Bitmap, area: Rect?, id: Int) {
+                  var img = bmp
+                  var ox = 0
+                  var oy = 0
+                  if (area != null) {
+                      img = Bitmap.createBitmap(bmp, area.left, area.top, area.width(), area.height())
+                      ox = area.left
+                      oy = area.top
+                  }
+                  val crop = img
+                  val offX = ox
+                  val offY = oy
+                  val areaGiven = area != null
+                  val t0 = System.currentTimeMillis()
+                  recognizer.process(InputImage.fromBitmap(crop, 0))
+                      .addOnSuccessListener { vt ->
+                          if (crop !== bmp) crop.recycle()
+                          if (!active(id)) {
+                              bmp.recycle()
+                              return@addOnSuccessListener
+                          }
+                          val toks = ArrayList<Pair<String, Rect>>()
+                          for (blk in vt.textBlocks) for (ln in blk.lines) for (el in ln.elements) {
+                              val box = el.boundingBox
+                              if (box != null) {
+                                  toks.add(Pair(el.text, Rect(box.left + offX, box.top + offY, box.right + offX, box.bottom + offY)))
+                              }
+                          }
+                          logEvent("OCR " + toks.size + " tokens in " + (System.currentTimeMillis() - t0) + " ms")
+                          try {
+                              onWheelRead(bmp, toks, areaGiven, id)
+                          } catch (ex: Exception) {
+                              logEvent("ERROR $ex")
+                              stopRun("Error: " + ex.message)
+                          }
+                      }
+                      .addOnFailureListener {
+                          if (active(id)) stopRun("OCR failed: " + it.message)
+                      }
+              }
+
+              /** Each tile's glyph is read on its own as a clean black-on-white image; thin bars are simply 'I'. */
+              private fun recognizeGlyphs(bmp: Bitmap, glyphs: List<Glyph>, id: Int) {
+                  val n = glyphs.size
+                  val ocr = arrayOfNulls<Char>(n)
+                  val tops = Array(n) { "" }
+                  val toRead = ArrayList<Int>()
+                  for (i in 0 until n) {
+                      val g = glyphs[i]
+                      tops[i] = Templates.top(g.mask, g.w, g.h, 3)
+                      if (g.w.toFloat() / g.h >= 0.33f) toRead.add(i)
+                  }
+                  if (toRead.isEmpty()) {
+                      finishGlyphs(bmp, glyphs, ocr, tops, id)
+                      return
+                  }
+                  var remaining = toRead.size
+                  for (i in toRead) {
+                      val img = cleanBitmap(glyphs[i])
+                      recognizer.process(InputImage.fromBitmap(img, 0))
+                          .addOnSuccessListener { vt ->
+                              img.recycle()
+                              ocr[i] = firstLetter(vt.text)
+                              remaining--
+                              if (remaining == 0) finishGlyphs(bmp, glyphs, ocr, tops, id)
+                          }
+                          .addOnFailureListener {
+                              img.recycle()
+                              remaining--
+                              if (remaining == 0) finishGlyphs(bmp, glyphs, ocr, tops, id)
+                          }
+                  }
+              }
+
+              private fun cleanBitmap(g: Glyph): Bitmap {
+                  val src = Bitmap.createBitmap(g.w, g.h, Bitmap.Config.ARGB_8888)
+                  val px = IntArray(g.w * g.h) { if (g.mask[it]) Color.BLACK else Color.WHITE }
+                  src.setPixels(px, 0, g.w, 0, 0, g.w, g.h)
+                  val scaledW = maxOf(1, Math.round(g.w * 140f / g.h))
+                  val scaled = Bitmap.createScaledBitmap(src, scaledW, 140, true)
+                  val out = Bitmap.createBitmap(scaledW + 120, 260, Bitmap.Config.ARGB_8888)
+                  out.eraseColor(Color.WHITE)
+                  Canvas(out).drawBitmap(scaled, 60f, 60f, null)
+                  src.recycle()
+                  if (scaled !== src) scaled.recycle()
+                  return out
+              }
+
+              private fun firstLetter(t: String): Char? {
+                  for (c in t) {
+                      val u = c.uppercaseChar()
+                      if (u in 'A'..'Z') return u
+                      if (c == '0') return 'O'
+                  }
+                  return null
+              }
+
+              /** Settle each letter: thin bar = I; OCR if it agrees with the shape match; otherwise the shape match. */
+              private fun finishGlyphs(bmp: Bitmap, glyphs: List<Glyph>, ocr: Array<Char?>, tops: Array<String>, id: Int) {
+                  if (!active(id)) {
+                      bmp.recycle()
+                      return
+                  }
+                  try {
+                      val found = ArrayList<Tile>()
+                      val sb = StringBuilder()
+                      for (i in glyphs.indices) {
+                          val g = glyphs[i]
+                          val o = ocr[i]
+                          val top = tops[i]
+                          val ch: Char
+                          val how: String
+                          if (g.w.toFloat() / g.h < 0.33f) {
+                              ch = 'I'
+                              how = "shape"
+                          } else if (o != null && top.indexOf(o) >= 0) {
+                              ch = o
+                              how = "ocr"
+                          } else {
+                              ch = top[0]
+                              how = if (o == null) "template" else "template, ocr said $o"
+                          }
+                          found.add(Tile(ch, g.cx, g.cy))
+                          sb.append(ch).append("(").append(g.cx.toInt()).append(",").append(g.cy.toInt())
+                          sb.append(" ").append(how).append("; top ").append(top).append(") ")
+                      }
+                      logEvent("tiles: $sb")
+                      useWheel(bmp, found, id)
+                  } catch (ex: Exception) {
+                      logEvent("ERROR $ex")
+                      stopRun("Error: " + ex.message)
+                  }
+              }
+
+              private fun onWheelRead(bmp: Bitmap, toks: List<Pair<String, Rect>>, areaGiven: Boolean, id: Int) {
+                  armWatchdog()
+                  val found = WheelReader.find(toks, bmp.width, bmp.height, areaGiven)
+                  if (found == null) {
+                      logEvent("no letter wheel found. OCR tokens: " + dumpTokens(toks))
+                      handleNoWheel(bmp, toks.size, id)
+                      return
+                  }
+                  useWheel(bmp, found, id)
+              }
+
+              /** No letters on screen: probably the level-complete screen. Press the next-level area and look again. */
+              private fun handleNoWheel(bmp: Bitmap, ocrCount: Int, id: Int) {
+                  noWheel++
+                  showStatus("No letter wheel found (try $noWheel)")
+                  val r = nextRectPx(bmp.width, bmp.height)
+                  bmp.recycle()
+                  if (testMode) {
+                      stopRun("Test: no letter wheel found (OCR saw $ocrCount tokens). See the log in Settings.")
+                      return
+                  }
+                  if (noWheel >= prefs.getInt(Prefs.SCANS, 6).coerceAtLeast(1)) {
+                      stopRun("Can't see the letter wheel - stopped")
+                      return
+                  }
+                  if (r != null && presses < 4) {
+                      presses++
+                      logEvent("pressing the next-level area")
+                      tap((r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f, id) {
+                          handler.postDelayed({ if (active(id)) scan(id) }, 2000)
+                      }
+                  } else {
+                      handler.postDelayed({ if (active(id)) scan(id) }, 2000)
+                  }
+              }
+
+              /** The wheel is known: build the word list for a new level, or carry on with the current one. */
+              private fun useWheel(bmp: Bitmap, found: List<Tile>, id: Int) {
+                  armWatchdog()
+                  noWheel = 0
+                  logEvent("wheel: " + found.joinToString(" ") { it.ch.toString() + "(" + it.x.toInt() + "," + it.y.toInt() + ")" })
+                  val key = found.map { it.ch }.sorted().joinToString("")
+                  tiles = found
+                  if (key != levelKey) {
+                      levelKey = key
+                      presses = 0
+                      val minLen = prefs.getInt(Prefs.MIN_LEN, 2).coerceIn(2, 5)
+                      val rare = prefs.getBoolean(Prefs.RARE, true)
+                      words = Words.generate(key, minLen, rare) { name ->
+                          try {
+                              assets.open(name)
+                          } catch (ex: Exception) {
+                              null
+                          }
+                      }
+                      wordIdx = 0
+                      tryLimit = minOf(words.size, prefs.getInt(Prefs.TRIES, 300).coerceAtLeast(1))
+                      note("Letters $key: " + words.size + " words, trying up to " + tryLimit)
+                  } else if (wordIdx >= tryLimit) {
+                      bmp.recycle()
+                      stopRun("Gave up after " + tryLimit + " tries on letters " + key + ": the level is not complete")
+                      return
+                  }
+                  baseline = sampleArea(bmp)
+                  bmp.recycle()
+                  nextWord(id)
+              }
+
+              // ---------- swiping words ----------
+
+              private fun nextWord(id: Int) {
+                  if (!active(id)) return
+                  armWatchdog()
+                  var found: List<Tile>? = null
+                  var word = ""
+                  while (found == null && wordIdx < tryLimit) {
+                      word = words[wordIdx]
+                      wordIdx++
+                      found = Words.pathFor(word, tiles)
+                  }
+                  val path = found
+                  if (path == null) {
+                      logEvent("all " + tryLimit + " tries used")
+                      if (testMode) {
+                          stopRun("Test: no words can be spelled with these letters")
+                          return
+                      }
+                      handler.postDelayed({ if (active(id)) scan(id) }, 1500)
+                      return
+                  }
+                  button?.text = "STOP\n" + wordIdx + "/" + tryLimit
+                  val speed = prefs.getInt(Prefs.SPEED, 5).coerceIn(1, 10)
+                  val gp = Path()
+                  gp.moveTo(path[0].x, path[0].y)
+                  for (i in 1 until path.size) gp.lineTo(path[i].x, path[i].y)
+                  val per = 450L / speed + 30L
+                  val dur = (path.size * per).coerceIn(150L, 6000L)
+                  val gd = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(gp, 0L, dur))
+                      .build()
+                  val label = word
+                  if (wordIdx <= 3) logEvent("swiping $label (" + path.size + " tiles, " + dur + " ms)")
+                  showStatus("Swiping $label")
+
+                  val seq = ++swipeSeq
+                  val guard = Runnable {
+                      if (active(id) && swipeSeq == seq) {
+                          swipeSeq++
+                          logEvent("the system never answered the swipe of $label")
+                          afterWord(id, false)
+                      }
+                  }
+                  val cb = object : GestureResultCallback() {
+                      override fun onCompleted(gestureDescription: GestureDescription?) {
+                          if (swipeSeq != seq) return
+                          swipeSeq++
+                          handler.removeCallbacks(guard)
+                          afterWord(id, true)
+                      }
+
+                      override fun onCancelled(gestureDescription: GestureDescription?) {
+                          if (swipeSeq != seq) return
+                          swipeSeq++
+                          handler.removeCallbacks(guard)
+                          logEvent("swipe of $label was cancelled by the system")
+                          afterWord(id, false)
+                      }
+                  }
+                  handler.postDelayed(guard, dur + 4000L)
+                  if (!dispatchGesture(gd, cb, null)) {
+                      swipeSeq++
+                      handler.removeCallbacks(guard)
+                      logEvent("could not start the swipe of $label")
+                      afterWord(id, false)
+                  }
+              }
+
+              private fun afterWord(id: Int, ok: Boolean) {
+                  if (!active(id)) return
+                  if (testMode) {
+                      stopRun(
+                          if (ok) "Test: the swipe was sent. If the game did not react, it ignored the swipe."
+                          else "Test: the swipe was cancelled or never answered (see the log in Settings)"
+                      )
+                      return
+                  }
+                  handler.postDelayed({ if (active(id)) checkNext(id) }, pauseMs())
+              }
+
+              private fun tap(x: Float, y: Float, id: Int, then: () -> Unit) {
+                  var fired = false
+                  val go = Runnable {
+                      if (!fired) {
+                          fired = true
+                          if (active(id)) then()
+                      }
+                  }
+                  val p = Path()
+                  p.moveTo(x, y)
+                  val g = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(p, 0L, 80L))
+                      .build()
+                  val cb = object : GestureResultCallback() {
+                      override fun onCompleted(gestureDescription: GestureDescription?) {
+                          handler.post(go)
+                      }
+
+                      override fun onCancelled(gestureDescription: GestureDescription?) {
+                          logEvent("tap was cancelled by the system")
+                          handler.post(go)
+                      }
+                  }
+                  handler.postDelayed(go, 2500)
+                  if (!dispatchGesture(g, cb, null)) {
+                      logEvent("could not start the tap")
+                      handler.post(go)
+                  }
+              }
+
+              // ---------- next-level button: noticed as a change in the area you selected ----------
+
+              private fun nextRectPx(w: Int, h: Int): IntArray? {
+                  val r = Prefs.rect(prefs, "next") ?: return null
+                  return intArrayOf((r[0] * w).toInt(), (r[1] * h).toInt(), (r[2] * w).toInt(), (r[3] * h).toInt())
+              }
+
+              /** 100 sample pixels spread over the next-level area, or null if no area is set. */
+              private fun sampleArea(bmp: Bitmap): IntArray? {
+                  val r = nextRectPx(bmp.width, bmp.height) ?: return null
+                  val out = IntArray(100)
+                  var k = 0
+                  for (j in 0 until 10) for (i in 0 until 10) {
+                      val x = r[0] + (r[2] - r[0]) * (i + 0.5f) / 10f
+                      val y = r[1] + (r[3] - r[1]) * (j + 0.5f) / 10f
+                      out[k] = bmp.getPixel(x.toInt().coerceIn(0, bmp.width - 1), y.toInt().coerceIn(0, bmp.height - 1))
+                      k++
+                  }
+                  return out
+              }
+
+              private fun areaDiff(a: IntArray, b: IntArray): Float {
+                  var s = 0f
+                  for (i in a.indices) {
+                      s += (abs(Color.red(a[i]) - Color.red(b[i])) + abs(Color.green(a[i]) - Color.green(b[i])) +
+                          abs(Color.blue(a[i]) - Color.blue(b[i]))) / 3f
+                  }
+                  return s / a.size
+              }
+
+              private fun checkNext(id: Int) {
+                  val base = baseline
+                  if (base == null) {
+                      nextWord(id)
+                      return
+                  }
+                  shot(id) { bmp ->
+                      if (bmp == null) {
+                          nextWord(id)
+                      } else {
+                          val now = sampleArea(bmp)
+                          bmp.recycle()
+                          if (now != null && areaDiff(now, base) > threshold()) {
+                              // looks different: look once more shortly to make sure it is not just an animation
+                              handler.postDelayed({ if (active(id)) confirmNext(id, base) }, 600)
+                          } else {
+                              nextWord(id)
+                          }
+                      }
+                  }
+              }
+
+              private fun confirmNext(id: Int, base: IntArray) {
+                  shot(id) { bmp ->
+                      if (bmp == null) {
+                          nextWord(id)
+                      } else {
+                          val now = sampleArea(bmp)
+                          val w = bmp.width
+                          val h = bmp.height
+                          bmp.recycle()
+                          if (now != null && areaDiff(now, base) > threshold()) pressNext(id, w, h) else nextWord(id)
+                      }
+                  }
+              }
+
+              private fun pressNext(id: Int, w: Int, h: Int) {
+                  val r = nextRectPx(w, h)
+                  if (r == null) {
+                      nextWord(id)
+                      return
+                  }
+                  presses++
+                  if (presses > 4) {
+                      stopRun("Pressed the next-level area 4 times but the level did not change")
+                      return
+                  }
+                  note("Next-level button seen, pressing it")
+                  tap((r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f, id) {
+                      handler.postDelayed({ if (active(id)) scan(id) }, 2000)
+                  }
+              }
+          }
+          EOF
+      - name: Download word lists
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/first20hours/google-10000-english/master/20k.txt -o app/src/main/assets/words.txt || echo "common word list download failed"
+          curl -fsSL https://raw.githubusercontent.com/dwyl/english-words/master/words_alpha.txt -o app/src/main/assets/words_all.txt || echo "full word list download failed"
+          curl -fsSL https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_50k.txt -o app/src/main/assets/freq.txt || curl -fsSL https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2016/en/en_50k.txt -o app/src/main/assets/freq.txt || echo "frequency list download failed"
+      - name: Keep the same signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: "~/.android/debug.keystore"
+          key: debug-keystore-wheel-v1
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-solver
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: wheel-${{ github.run_number }}
+          name: Wheel Solver build ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
